@@ -89,6 +89,50 @@ function Test-NpmNetwork {
   }
 }
 
+function Test-DirectoryWritable {
+  param([string]$Directory)
+  $current = $Directory
+  while (-not (Test-Path $current)) {
+    $parent = Split-Path -Parent $current
+    if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $current) {
+      return $false
+    }
+    $current = $parent
+  }
+  if (-not (Test-Path $current)) {
+    return $false
+  }
+  $probe = [System.IO.Path]::Combine($current, ".hermespilot-write-test-" + [Guid]::NewGuid().ToString("N"))
+  try {
+    Set-Content -LiteralPath $probe -Value "" -NoNewline -Encoding utf8
+    Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    return $true
+  } catch {
+    Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    return $false
+  }
+}
+
+function Test-NpmGlobalInstallPermissions {
+  param([string]$NpmPrefix)
+  $target = Join-Path $NpmPrefix "bin"
+  if (-not (Test-Path $target)) {
+    $target = $NpmPrefix
+  }
+  if (Test-DirectoryWritable $target) {
+    return $true
+  }
+
+  Write-Warn "npm global install target is not writable: $target"
+  Write-Warn "This usually means the current user cannot write to npm's global prefix."
+  Write-Warn "Fix it by using a user-owned Node installation (nvm, volta, asdf), or by configuring npm to use a user-writable prefix."
+  Write-Warn "Example:"
+  Write-Warn "  npm config set prefix $HOME/.npm-global"
+  Write-Warn "  `$env:Path = `"$HOME\.npm-global\bin;`$env:Path`""
+  Write-Warn "Then rerun this installer."
+  return $false
+}
+
 function Resolve-LinkVersion {
   if ($Version) {
     Write-Step "Using explicit Hermes Link version from HERMESLINK_VERSION/-Version: $Version"
@@ -182,6 +226,16 @@ function Get-RunningLinkVersion {
   return $null
 }
 
+function Test-InstallDiagnosticSupport {
+  param([string]$CommandPath)
+  try {
+    $help = (& $CommandPath doctor --help 2>$null | Out-String)
+    return $help -match '--install'
+  } catch {
+    return $false
+  }
+}
+
 function Restart-AndVerifyLink {
   param(
     [string]$CommandPath,
@@ -255,6 +309,13 @@ if (-not $nodeMajor -or $nodeMajor -lt 20) {
 }
 
 $resolvedVersion = Resolve-LinkVersion
+$npmPrefix = (npm prefix -g).Trim()
+if ($npmPrefix) {
+  if (-not (Test-NpmGlobalInstallPermissions $npmPrefix)) {
+    exit 1
+  }
+}
+
 $packageSpec = "@hermespilot/link@$resolvedVersion"
 Write-Step "Installing $packageSpec from npm"
 Test-NpmNetwork $packageSpec
@@ -270,7 +331,6 @@ try {
   throw
 }
 
-$npmPrefix = (npm prefix -g).Trim()
 $hermeslinkCmd = Join-Path $npmPrefix "hermeslink.cmd"
 $hermeslink = Get-Command hermeslink -ErrorAction SilentlyContinue
 
@@ -294,11 +354,15 @@ Write-Step "Hermes Link command: $commandPath"
 & $commandPath --version
 
 if (-not $SkipDoctor) {
-  Write-Step "Running install diagnostics"
-  try {
-    & $commandPath doctor --install
-  } catch {
-    Write-Warn "install diagnostics failed: $($_.Exception.Message)"
+  if (Test-InstallDiagnosticSupport $commandPath) {
+    Write-Step "Running install diagnostics"
+    try {
+      & $commandPath doctor --install
+    } catch {
+      Write-Warn "install diagnostics failed: $($_.Exception.Message)"
+    }
+  } else {
+    Write-Warn "Install-only diagnostics are not available in this Hermes Link version; continuing with full diagnostics."
   }
   Write-Step "Running Hermes Link diagnostics"
   try {

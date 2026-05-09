@@ -215,6 +215,55 @@ NODE
   printf '%s\n' "latest"
 }
 
+check_writable_path() {
+  local target="$1"
+  HERMESLINK_CHECK_PATH="$target" node --input-type=module <<'NODE'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const target = process.env.HERMESLINK_CHECK_PATH
+if (!target) {
+  process.exitCode = 1
+  return
+}
+let current = target
+while (!fs.existsSync(current)) {
+  const parent = path.dirname(current)
+  if (parent === current) {
+    process.exitCode = 1
+    return
+  }
+  current = parent
+}
+try {
+  fs.accessSync(current, fs.constants.W_OK)
+} catch {
+  process.exitCode = 1
+}
+NODE
+}
+
+check_npm_global_install_permissions() {
+  local prefix="$1"
+  local bin_dir="$2"
+  local writable_target="$prefix"
+  if [ -d "$bin_dir" ]; then
+    writable_target="$bin_dir"
+  fi
+  if check_writable_path "$writable_target"; then
+    return 0
+  fi
+
+  warn "npm global install target is not writable: $writable_target"
+  warn "This usually means the current user cannot write to npm's global prefix."
+  warn "Fix it by using a user-owned Node installation (nvm, volta, asdf), or by configuring npm to use a user-writable prefix."
+  warn "Example:"
+  warn "  npm config set prefix \"$HOME/.npm-global\""
+  warn "  export PATH=\"$HOME/.npm-global/bin:\$PATH\""
+  warn "Then rerun this installer."
+  return 1
+}
+
 resolve_hermeslink() {
   if command_exists hermeslink; then
     command -v hermeslink
@@ -291,6 +340,10 @@ read_installed_link_version() {
   local raw
   raw="$("$HERMESLINK_BIN" --version 2>/dev/null || true)"
   printf '%s\n' "$raw" | sed -nE 's/.*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n 1
+}
+
+supports_install_diagnostics() {
+  "$HERMESLINK_BIN" doctor --help 2>/dev/null | grep -q -- '--install'
 }
 
 read_running_link_version() {
@@ -408,6 +461,12 @@ if [ -n "$NPM_PREFIX" ] && is_wsl && printf '%s' "$NPM_PREFIX" | grep -q '^/mnt/
   warn "This usually means Windows npm is being called from WSL. Install Linux Node.js inside WSL or run Link on Windows."
 fi
 
+if [ -n "$NPM_PREFIX" ]; then
+  if ! check_npm_global_install_permissions "$NPM_PREFIX" "$NPM_PREFIX/bin"; then
+    exit 1
+  fi
+fi
+
 PACKAGE_VERSION="$(resolve_package_version)"
 log "Installing $PACKAGE_NAME@$PACKAGE_VERSION from npm"
 diagnose_npm_network
@@ -439,8 +498,12 @@ log "Hermes Link command: $HERMESLINK_BIN"
 "$HERMESLINK_BIN" --version
 
 if [ "$SKIP_DOCTOR" != "1" ]; then
-  log "Running install diagnostics"
-  "$HERMESLINK_BIN" doctor --install || warn "install diagnostics failed"
+  if supports_install_diagnostics; then
+    log "Running install diagnostics"
+    "$HERMESLINK_BIN" doctor --install || warn "install diagnostics failed"
+  else
+    warn "Install-only diagnostics are not available in this Hermes Link version; continuing with full diagnostics."
+  fi
   log "Running Hermes Link diagnostics"
   "$HERMESLINK_BIN" doctor || warn "full diagnostics reported issues; follow the messages above"
 fi
