@@ -8,6 +8,7 @@ RELEASE_CHANNEL="${HERMESLINK_RELEASE_CHANNEL:-stable}"
 NO_PROFILE_EDIT="${HERMESLINK_NO_PROFILE_EDIT:-0}"
 SKIP_DOCTOR="${HERMESLINK_SKIP_DOCTOR:-0}"
 SKIP_RESTART="${HERMESLINK_SKIP_RESTART:-0}"
+REQUIRE_RESTART_VERIFY="${HERMESLINK_REQUIRE_RESTART_VERIFY:-0}"
 YES="${HERMESLINK_YES:-0}"
 
 log() {
@@ -330,6 +331,9 @@ NODE
 restart_and_verify_link() {
   if [ "$SKIP_RESTART" = "1" ]; then
     warn "restart skipped because HERMESLINK_SKIP_RESTART=1"
+    if [ "$REQUIRE_RESTART_VERIFY" = "1" ]; then
+      return 1
+    fi
     return 0
   fi
 
@@ -338,6 +342,9 @@ restart_and_verify_link() {
   log "Restarting Hermes Link"
   if ! "$HERMESLINK_BIN" restart; then
     warn "Hermes Link restart failed. Run this manually: $(quote_shell "$HERMESLINK_BIN") restart"
+    if [ "$REQUIRE_RESTART_VERIFY" = "1" ]; then
+      return 1
+    fi
     return 0
   fi
 
@@ -348,8 +355,14 @@ restart_and_verify_link() {
       if [ "$PACKAGE_VERSION" != "latest" ] && [ "$running_version" != "$PACKAGE_VERSION" ]; then
         warn "Hermes Link restarted, but the running service is $running_version instead of Server current version $PACKAGE_VERSION."
         warn "Run: $(quote_shell "$HERMESLINK_BIN") restart"
+        if [ "$REQUIRE_RESTART_VERIFY" = "1" ]; then
+          return 1
+        fi
       elif [ -n "$installed_version" ] && [ "$running_version" != "$installed_version" ]; then
         warn "Hermes Link restarted, but running service $running_version does not match installed CLI $installed_version."
+        if [ "$REQUIRE_RESTART_VERIFY" = "1" ]; then
+          return 1
+        fi
       else
         log "Hermes Link restart verified"
       fi
@@ -360,6 +373,9 @@ restart_and_verify_link() {
 
   warn "Hermes Link restart was requested, but the local service did not become reachable on loopback."
   warn "Run this diagnostic command if it does not recover: $(quote_shell "$HERMESLINK_BIN") status"
+  if [ "$REQUIRE_RESTART_VERIFY" = "1" ]; then
+    return 1
+  fi
 }
 
 log "Installing HermesPilot Link"

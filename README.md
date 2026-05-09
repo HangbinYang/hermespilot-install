@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/HangbinYang/hermespilot-install/mai
 Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/HangbinYang/hermespilot-install/main/install.ps1 | iex
+Invoke-RestMethod https://raw.githubusercontent.com/HangbinYang/hermespilot-install/main/install.ps1 | Invoke-Expression
 ```
 
 Safer two-step usage:

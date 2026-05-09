@@ -5,6 +5,7 @@ param(
   [switch]$UpdateUserPath,
   [switch]$NoPathPrompt,
   [switch]$SkipRestart,
+  [switch]$RequireRestartVerify,
   [switch]$SkipDoctor
 )
 
@@ -186,8 +187,12 @@ function Restart-AndVerifyLink {
     [string]$CommandPath,
     [string]$ExpectedVersion
   )
+  $strictVerify = $RequireRestartVerify -or $env:HERMESLINK_REQUIRE_RESTART_VERIFY -eq "1"
   if ($SkipRestart) {
     Write-Warn "restart skipped because -SkipRestart was provided."
+    if ($strictVerify) {
+      throw "Hermes Link restart verification is required but restart was skipped."
+    }
     return
   }
 
@@ -198,6 +203,9 @@ function Restart-AndVerifyLink {
   } catch {
     Write-Warn "Hermes Link restart failed. Run this manually:"
     Write-Warn "  & `"$CommandPath`" restart"
+    if ($strictVerify) {
+      throw "Hermes Link restart failed."
+    }
     return
   }
 
@@ -208,8 +216,14 @@ function Restart-AndVerifyLink {
       if ($ExpectedVersion -ne "latest" -and $runningVersion -ne $ExpectedVersion) {
         Write-Warn "Hermes Link restarted, but the running service is $runningVersion instead of Server current version $ExpectedVersion."
         Write-Warn "Run: & `"$CommandPath`" restart"
+        if ($strictVerify) {
+          throw "Running Hermes Link version $runningVersion does not match expected version $ExpectedVersion."
+        }
       } elseif ($installedVersion -and $runningVersion -ne $installedVersion) {
         Write-Warn "Hermes Link restarted, but running service $runningVersion does not match installed CLI $installedVersion."
+        if ($strictVerify) {
+          throw "Running Hermes Link version $runningVersion does not match installed CLI $installedVersion."
+        }
       } else {
         Write-Step "Hermes Link restart verified"
       }
@@ -220,6 +234,9 @@ function Restart-AndVerifyLink {
 
   Write-Warn "Hermes Link restart was requested, but the local service did not become reachable on loopback."
   Write-Warn "Run this diagnostic command if it does not recover: & `"$CommandPath`" status"
+  if ($strictVerify) {
+    throw "Hermes Link restart verification failed because the local service was not reachable."
+  }
 }
 
 Write-Step "Installing HermesPilot Link"
