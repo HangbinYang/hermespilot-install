@@ -4,6 +4,7 @@ param(
   [string]$ReleaseChannel = $(if ($env:HERMESLINK_RELEASE_CHANNEL) { $env:HERMESLINK_RELEASE_CHANNEL } else { "stable" }),
   [switch]$UpdateUserPath,
   [switch]$NoPathPrompt,
+  [switch]$SkipRestart,
   [switch]$SkipDoctor
 )
 
@@ -144,6 +145,83 @@ function Write-CommandResolutionFailure {
   Write-Warn "  npx --yes @hermespilot/link doctor --install"
 }
 
+function Get-InstalledLinkVersion {
+  param([string]$CommandPath)
+  try {
+    $raw = (& $CommandPath --version 2>$null | Out-String).Trim()
+    $match = [regex]::Match($raw, "(\d+\.\d+\.\d+)")
+    if ($match.Success) {
+      return $match.Groups[1].Value
+    }
+  } catch {}
+  return $null
+}
+
+function Get-LinkStatusJson {
+  param([string]$CommandPath)
+  try {
+    return & $CommandPath status --json 2>$null | Out-String | ConvertFrom-Json
+  } catch {
+    return $null
+  }
+}
+
+function Get-RunningLinkVersion {
+  param([string]$CommandPath)
+  $status = Get-LinkStatusJson $CommandPath
+  $port = if ($status -and $status.port) { [int]$status.port } else { 52379 }
+  try {
+    $response = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/bootstrap" -Headers @{
+      Accept = "application/json"
+    } -TimeoutSec 1
+    if ($response.api_version -eq 1 -and $response.version) {
+      return [string]$response.version
+    }
+  } catch {}
+  return $null
+}
+
+function Restart-AndVerifyLink {
+  param(
+    [string]$CommandPath,
+    [string]$ExpectedVersion
+  )
+  if ($SkipRestart) {
+    Write-Warn "restart skipped because -SkipRestart was provided."
+    return
+  }
+
+  $installedVersion = Get-InstalledLinkVersion $CommandPath
+  Write-Step "Restarting Hermes Link"
+  try {
+    & $CommandPath restart
+  } catch {
+    Write-Warn "Hermes Link restart failed. Run this manually:"
+    Write-Warn "  & `"$CommandPath`" restart"
+    return
+  }
+
+  for ($i = 0; $i -lt 10; $i += 1) {
+    $runningVersion = Get-RunningLinkVersion $CommandPath
+    if ($runningVersion) {
+      Write-Step "Running Hermes Link version: $runningVersion"
+      if ($ExpectedVersion -ne "latest" -and $runningVersion -ne $ExpectedVersion) {
+        Write-Warn "Hermes Link restarted, but the running service is $runningVersion instead of Server current version $ExpectedVersion."
+        Write-Warn "Run: & `"$CommandPath`" restart"
+      } elseif ($installedVersion -and $runningVersion -ne $installedVersion) {
+        Write-Warn "Hermes Link restarted, but running service $runningVersion does not match installed CLI $installedVersion."
+      } else {
+        Write-Step "Hermes Link restart verified"
+      }
+      return
+    }
+    Start-Sleep -Seconds 1
+  }
+
+  Write-Warn "Hermes Link restart was requested, but the local service did not become reachable on loopback."
+  Write-Warn "Run this diagnostic command if it does not recover: & `"$CommandPath`" status"
+}
+
 Write-Step "Installing HermesPilot Link"
 
 if (-not (Test-Command node)) {
@@ -212,6 +290,8 @@ if (-not $SkipDoctor) {
     Write-Warn "full diagnostics reported issues: $($_.Exception.Message)"
   }
 }
+
+Restart-AndVerifyLink -CommandPath $commandPath -ExpectedVersion $resolvedVersion
 
 if (Get-Command hermeslink -ErrorAction SilentlyContinue) {
   Write-Step "Done. Run 'hermeslink pair' to connect this computer with HermesPilot App."

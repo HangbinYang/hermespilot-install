@@ -7,6 +7,7 @@ SERVER_BASE_URL="${HERMESLINK_SERVER_BASE_URL:-https://hermes-server.clawpilot.m
 RELEASE_CHANNEL="${HERMESLINK_RELEASE_CHANNEL:-stable}"
 NO_PROFILE_EDIT="${HERMESLINK_NO_PROFILE_EDIT:-0}"
 SKIP_DOCTOR="${HERMESLINK_SKIP_DOCTOR:-0}"
+SKIP_RESTART="${HERMESLINK_SKIP_RESTART:-0}"
 YES="${HERMESLINK_YES:-0}"
 
 log() {
@@ -259,6 +260,108 @@ quote_shell() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
+extract_status_field() {
+  local field="$1"
+  HERMESLINK_STATUS_FIELD="$field" node --input-type=module -e '
+const field = process.env.HERMESLINK_STATUS_FIELD;
+let raw = '';
+for await (const chunk of process.stdin) {
+  raw += chunk;
+}
+try {
+  const payload = JSON.parse(raw);
+  const value = payload?.[field];
+  if (typeof value === 'string' && value.trim()) {
+    console.log(value.trim());
+  } else if (typeof value === 'number' && Number.isFinite(value)) {
+    console.log(String(value));
+  }
+} catch {
+  process.exitCode = 1;
+}
+'
+}
+
+read_link_status_json() {
+  "$HERMESLINK_BIN" status --json 2>/dev/null || true
+}
+
+read_installed_link_version() {
+  local raw
+  raw="$("$HERMESLINK_BIN" --version 2>/dev/null || true)"
+  printf '%s\n' "$raw" | sed -nE 's/.*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n 1
+}
+
+read_running_link_version() {
+  local bootstrap_version status_json port
+  status_json="$(read_link_status_json)"
+  port="$(printf '%s' "$status_json" | extract_status_field port 2>/dev/null || true)"
+  [ -n "$port" ] || port="52379"
+  if bootstrap_version="$(HERMESLINK_STATUS_PORT="$port" node --input-type=module <<'NODE'
+const port = process.env.HERMESLINK_STATUS_PORT || '52379';
+const controller = new AbortController();
+const timer = setTimeout(() => controller.abort(), 1000);
+try {
+  const response = await fetch(`http://127.0.0.1:${port}/api/v1/bootstrap`, {
+    headers: { accept: 'application/json' },
+    signal: controller.signal,
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  const payload = await response.json();
+  if (payload?.api_version !== 1 || typeof payload?.version !== 'string') {
+    throw new Error('invalid bootstrap response');
+  }
+  console.log(payload.version.trim());
+} catch {
+  process.exitCode = 1;
+} finally {
+  clearTimeout(timer);
+}
+NODE
+  )"; then
+    printf '%s\n' "$bootstrap_version"
+    return 0
+  fi
+  return 1
+}
+
+restart_and_verify_link() {
+  if [ "$SKIP_RESTART" = "1" ]; then
+    warn "restart skipped because HERMESLINK_SKIP_RESTART=1"
+    return 0
+  fi
+
+  local installed_version running_version
+  installed_version="$(read_installed_link_version)"
+  log "Restarting Hermes Link"
+  if ! "$HERMESLINK_BIN" restart; then
+    warn "Hermes Link restart failed. Run this manually: $(quote_shell "$HERMESLINK_BIN") restart"
+    return 0
+  fi
+
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    running_version="$(read_running_link_version || true)"
+    if [ -n "$running_version" ]; then
+      log "Running Hermes Link version: $running_version"
+      if [ "$PACKAGE_VERSION" != "latest" ] && [ "$running_version" != "$PACKAGE_VERSION" ]; then
+        warn "Hermes Link restarted, but the running service is $running_version instead of Server current version $PACKAGE_VERSION."
+        warn "Run: $(quote_shell "$HERMESLINK_BIN") restart"
+      elif [ -n "$installed_version" ] && [ "$running_version" != "$installed_version" ]; then
+        warn "Hermes Link restarted, but running service $running_version does not match installed CLI $installed_version."
+      else
+        log "Hermes Link restart verified"
+      fi
+      return 0
+    fi
+    sleep 1
+  done
+
+  warn "Hermes Link restart was requested, but the local service did not become reachable on loopback."
+  warn "Run this diagnostic command if it does not recover: $(quote_shell "$HERMESLINK_BIN") status"
+}
+
 log "Installing HermesPilot Link"
 
 case "$(uname -s 2>/dev/null || printf unknown)" in
@@ -325,6 +428,8 @@ if [ "$SKIP_DOCTOR" != "1" ]; then
   log "Running Hermes Link diagnostics"
   "$HERMESLINK_BIN" doctor || warn "full diagnostics reported issues; follow the messages above"
 fi
+
+restart_and_verify_link
 
 if command_exists hermeslink; then
   log "Done. Run 'hermeslink pair' to connect this computer with HermesPilot App."

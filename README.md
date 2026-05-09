@@ -10,6 +10,7 @@ The installer:
 - installs `@hermespilot/link@<current_version>` from npm
 - checks whether the `hermeslink` command is visible in your shell
 - runs `hermeslink doctor --install` and `hermeslink doctor`
+- restarts Hermes Link and verifies the running local service version when possible
 - prints the exact command to run if your current shell cannot find `hermeslink`
 
 It does not install Node.js, change firewall rules, configure WSL portproxy, or
@@ -89,6 +90,18 @@ PowerShell:
 
 ```powershell
 .\install.ps1 -SkipDoctor
+```
+
+Skip the automatic restart:
+
+```bash
+HERMESLINK_SKIP_RESTART=1 bash install.sh
+```
+
+PowerShell:
+
+```powershell
+.\install.ps1 -SkipRestart
 ```
 
 Disable shell profile editing on macOS/Linux/WSL:
